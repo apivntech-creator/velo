@@ -54,8 +54,12 @@ pub struct RouteResult {
     pub maneuvers: Vec<Maneuver>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct MatchState {
+    pub valid_fix: bool,
+    pub next_vertex_idx: usize,
+    pub matched_lat: f64,
+    pub matched_lon: f64,
     pub on_route: bool,
     pub distance_to_route_m: f64,
     pub along_route_m: f64,
@@ -66,6 +70,20 @@ pub struct MatchState {
     pub voice_prompt_vi: Option<String>,
     pub reroute_needed: bool,
     pub arrived: bool,
+}
+
+/// A point on the closest permitted street. Reverse travel needs its own edge.
+#[derive(Clone, Copy)]
+struct Projection {
+    point: GraphNode,
+    edge: u32,
+    t: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Attachment {
+    node: u32,
+    partial: Option<(u32, f64)>, // directed edge and fraction traversed
 }
 
 pub struct RoutingGraph {
@@ -110,15 +128,12 @@ impl RoutingGraph {
         if data.len() < 20 || &data[0..8] != b"VELOGPH1" {
             return Err("Invalid .velograph header".to_string());
         }
-        let read_u32 = |off: usize| -> u32 {
-            u32::from_le_bytes(data[off..off + 4].try_into().unwrap())
-        };
-        let read_f32 = |off: usize| -> f32 {
-            f32::from_le_bytes(data[off..off + 4].try_into().unwrap())
-        };
-        let read_u16 = |off: usize| -> u16 {
-            u16::from_le_bytes(data[off..off + 2].try_into().unwrap())
-        };
+        let read_u32 =
+            |off: usize| -> u32 { u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) };
+        let read_f32 =
+            |off: usize| -> f32 { f32::from_le_bytes(data[off..off + 4].try_into().unwrap()) };
+        let read_u16 =
+            |off: usize| -> u16 { u16::from_le_bytes(data[off..off + 2].try_into().unwrap()) };
 
         let n_nodes = read_u32(8) as usize;
         let n_edges = read_u32(12) as usize;
@@ -254,9 +269,17 @@ impl RoutingGraph {
             let b = self.nodes[e.to as usize];
             let c1 = Self::cell_of(a.lat, a.lon);
             let c2 = Self::cell_of(b.lat, b.lon);
-            self.grid.entry(c1).or_default().push(ei as u32);
-            if c2 != c1 {
-                self.grid.entry(c2).or_default().push(ei as u32);
+            // Don't miss the middle of a long link when searching a local
+            // neighborhood. Keep malformed external links bounded.
+            let steps = c1.0.abs_diff(c2.0).max(c1.1.abs_diff(c2.1)).clamp(1, 64);
+            let mut previous = None;
+            for i in 0..=steps {
+                let t = i as f64 / steps as f64;
+                let cell = Self::cell_of(a.lat + t * (b.lat - a.lat), a.lon + t * (b.lon - a.lon));
+                if previous != Some(cell) {
+                    self.grid.entry(cell).or_default().push(ei as u32);
+                    previous = Some(cell);
+                }
             }
         }
     }
@@ -316,7 +339,59 @@ impl RoutingGraph {
             && lat <= self.bbox[3] + margin_deg
     }
 
-    /// Snap coordinate within `max_radius_m` ONLY to edges permitted for `profile`!
+    fn project(
+        &self,
+        lat: f64,
+        lon: f64,
+        profile: TravelProfile,
+        radius: f64,
+    ) -> Option<Projection> {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return None;
+        }
+        let (cx, cy) = Self::cell_of(lat, lon);
+        let reach = ((radius / 100.0).ceil() as i32).clamp(1, 3);
+        let mut best = None;
+        let mut best_d = radius;
+        for x in cx - reach..=cx + reach {
+            for y in cy - reach..=cy + reach {
+                let Some(list) = self.grid.get(&(x, y)) else {
+                    continue;
+                };
+                for &ei in list {
+                    let e = &self.edges[ei as usize];
+                    if !Self::edge_allowed(e, profile) || !e.dist_m.is_finite() || e.dist_m <= 0. {
+                        continue;
+                    }
+                    let a = self.nodes[e.from as usize];
+                    let b = self.nodes[e.to as usize];
+                    let (d, t, lat1, lon1) =
+                        point_to_segment_m(lat, lon, a.lat, a.lon, b.lat, b.lon);
+                    if d < best_d {
+                        best_d = d;
+                        // Avoid a phantom sub-centimeter maneuver at a node.
+                        let (point, t) = if t * (e.dist_m as f64) < 0.05 {
+                            (a, 0.)
+                        } else if (1. - t) * (e.dist_m as f64) < 0.05 {
+                            (b, 1.)
+                        } else {
+                            (
+                                GraphNode {
+                                    lat: lat1,
+                                    lon: lon1,
+                                },
+                                t,
+                            )
+                        };
+                        best = Some(Projection { point, edge: ei, t });
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// For callers explicitly requesting a node. Routing uses projections.
     pub fn snap_to_valid_node(
         &self,
         lat: f64,
@@ -324,31 +399,47 @@ impl RoutingGraph {
         profile: TravelProfile,
         max_radius_m: f64,
     ) -> Option<u32> {
-        let (cx, cy) = Self::cell_of(lat, lon);
-        let search_cells = ((max_radius_m / 100.0).ceil() as i32).clamp(1, 3);
-        let mut best_node = None;
-        let mut best_dist = max_radius_m;
+        let p = self.project(lat, lon, profile, max_radius_m)?;
+        let e = self.edges[p.edge as usize];
+        let id = if p.t < 0.5 { e.from } else { e.to };
+        let n = self.nodes[id as usize];
+        (haversine_m(lat, lon, n.lat, n.lon) <= max_radius_m).then_some(id)
+    }
 
-        for dx in -search_cells..=search_cells {
-            for dy in -search_cells..=search_cells {
-                if let Some(list) = self.grid.get(&(cx + dx, cy + dy)) {
-                    for &ei in list {
-                        let e = &self.edges[ei as usize];
-                        if !Self::edge_allowed(e, profile) {
-                            continue;
-                        }
-                        let a = self.nodes[e.from as usize];
-                        let b = self.nodes[e.to as usize];
-                        let (d, t, _, _) = point_to_segment_m(lat, lon, a.lat, a.lon, b.lat, b.lon);
-                        if d < best_dist {
-                            best_dist = d;
-                            best_node = Some(if t < 0.5 { e.from } else { e.to });
-                        }
-                    }
-                }
+    /// Only consider directions along this exact link, never a parallel
+    /// street. For a mid-link start go downstream; for an end come upstream.
+    fn attachments(
+        &self,
+        p: Projection,
+        profile: TravelProfile,
+        departing: bool,
+    ) -> Vec<Attachment> {
+        let e = self.edges[p.edge as usize];
+        if p.t == 0. || p.t == 1. {
+            return vec![Attachment {
+                node: if p.t == 0. { e.from } else { e.to },
+                partial: None,
+            }];
+        }
+        let mut result = Vec::with_capacity(2);
+        for (a, b, t) in [(e.from, e.to, p.t), (e.to, e.from, 1. - p.t)] {
+            let start = self.adj_offsets[a as usize] as usize;
+            let stop = self.adj_offsets[a as usize + 1] as usize;
+            let allowed = self.adj_edges[start..stop].iter().copied().filter(|i| {
+                let edge = &self.edges[*i as usize];
+                edge.to == b && Self::edge_allowed(edge, profile)
+            });
+            if let Some(id) = allowed.min_by(|l, r| {
+                Self::edge_cost(&self.edges[*l as usize], profile, false)
+                    .total_cmp(&Self::edge_cost(&self.edges[*r as usize], profile, false))
+            }) {
+                result.push(Attachment {
+                    node: if departing { b } else { a },
+                    partial: Some((id, if departing { 1. - t } else { t })),
+                });
             }
         }
-        best_node
+        result
     }
 
     /// Shortest path with A* (`use_heuristic = true`) or Dijkstra (`use_heuristic = false`).
@@ -380,7 +471,10 @@ impl RoutingGraph {
         } else {
             0.0
         };
-        heap.push(HeapItem { cost: h0, node: start });
+        heap.push(HeapItem {
+            cost: h0,
+            node: start,
+        });
 
         while let Some(HeapItem { node: u, .. }) = heap.pop() {
             if closed[u as usize] {
@@ -444,78 +538,100 @@ impl RoutingGraph {
         end_lat: f64,
         end_lon: f64,
     ) -> RouteResult {
+        let fail = |code: &str, msg: &str| RouteResult {
+            ok: false,
+            error_code: Some(code.into()),
+            message_vi: Some(msg.into()),
+            profile,
+            distance_m: 0.,
+            duration_s: 0.,
+            coordinates: Vec::new(),
+            maneuvers: Vec::new(),
+        };
         if !self.is_within_coverage(start_lat, start_lon, 0.002)
             || !self.is_within_coverage(end_lat, end_lon, 0.002)
         {
-            return RouteResult {
-                ok: false,
-                error_code: Some("outside_coverage".to_string()),
-                message_vi: Some("Chưa có dữ liệu định tuyến tại đây".to_string()),
-                profile,
-                distance_m: 0.0,
-                duration_s: 0.0,
-                coordinates: Vec::new(),
-                maneuvers: Vec::new(),
-            };
+            return fail("outside_coverage", "Chưa có dữ liệu định tuyến tại đây");
         }
-
-        let Some(start_node) = self.snap_to_valid_node(start_lat, start_lon, profile, 160.0) else {
-            return RouteResult {
-                ok: false,
-                error_code: Some("outside_coverage".to_string()),
-                message_vi: Some("Chưa có dữ liệu định tuyến tại đây".to_string()),
-                profile,
-                distance_m: 0.0,
-                duration_s: 0.0,
-                coordinates: Vec::new(),
-                maneuvers: Vec::new(),
-            };
+        let (Some(start), Some(end)) = (
+            self.project(start_lat, start_lon, profile, 50.0),
+            self.project(end_lat, end_lon, profile, 50.0),
+        ) else {
+            return fail(
+                "no_nearby_edge",
+                "Không có đường phù hợp trong bán kính 50 m.",
+            );
         };
-        let Some(end_node) = self.snap_to_valid_node(end_lat, end_lon, profile, 160.0) else {
-            return RouteResult {
-                ok: false,
-                error_code: Some("outside_coverage".to_string()),
-                message_vi: Some("Chưa có dữ liệu định tuyến tại đây".to_string()),
-                profile,
-                distance_m: 0.0,
-                duration_s: 0.0,
-                coordinates: Vec::new(),
-                maneuvers: Vec::new(),
-            };
-        };
-
-        let Some((_, nodes_path, edges_path)) =
-            self.solve_path(profile, start_node, end_node, false, true)
-        else {
-            return RouteResult {
-                ok: false,
-                error_code: Some("unreachable".to_string()),
-                message_vi: Some(
-                    "Không tìm thấy tuyến đường hợp lệ cho phương tiện đã chọn".to_string(),
-                ),
-                profile,
-                distance_m: 0.0,
-                duration_s: 0.0,
-                coordinates: Vec::new(),
-                maneuvers: Vec::new(),
-            };
-        };
-
-        let mut coords = Vec::with_capacity(nodes_path.len());
-        for &ni in &nodes_path {
-            let gn = self.nodes[ni as usize];
-            coords.push([gn.lon, gn.lat]);
+        let (a, b) = (start.point, end.point);
+        if haversine_m(a.lat, a.lon, b.lat, b.lon) < 1.0 {
+            return fail(
+                "same_node",
+                "Điểm xuất phát và đích trùng nhau trên bản đồ.",
+            );
         }
-        let mut total_m = 0.0;
-        for &ei in &edges_path {
-            total_m += self.edges[ei as usize].dist_m as f64;
+        let starts = self.attachments(start, profile, true);
+        let ends = self.attachments(end, profile, false);
+        let cost = |(idx, fraction): (u32, f64)| {
+            Self::edge_cost(&self.edges[idx as usize], profile, false) * fraction
+        };
+        let mut best_cost = f64::INFINITY;
+        let mut legs = Vec::new();
+        // Direct same-edge travel is legal only in the chosen direction.
+        // Otherwise join permitted partial legs through the original graph.
+        for from in &starts {
+            for to in &ends {
+                if let (Some((i, l)), Some((j, r))) = (from.partial, to.partial) {
+                    let fraction = l + r - 1.0;
+                    if i == j && fraction > 0.0 && cost((i, fraction)) < best_cost {
+                        best_cost = cost((i, fraction));
+                        legs = vec![(i, fraction)];
+                    }
+                }
+                let prefix = from.partial.map_or(0.0, cost);
+                let suffix = to.partial.map_or(0.0, cost);
+                if prefix + suffix >= best_cost {
+                    continue;
+                }
+                let Some((middle, _, path)) =
+                    self.solve_path(profile, from.node, to.node, false, true)
+                else {
+                    continue;
+                };
+                if prefix + middle + suffix < best_cost {
+                    best_cost = prefix + middle + suffix;
+                    legs.clear();
+                    legs.extend(from.partial);
+                    legs.extend(path.into_iter().map(|i| (i, 1.0)));
+                    legs.extend(to.partial);
+                }
+            }
         }
+        if legs.is_empty() {
+            return fail(
+                "unreachable",
+                "Không tìm thấy tuyến đường hợp lệ cho phương tiện đã chọn",
+            );
+        }
+        let count = legs.len();
+        let mut coords = Vec::with_capacity(count + 1);
+        coords.push([a.lon, a.lat]);
+        for (i, leg) in legs.iter_mut().enumerate() {
+            let edge = self.edges[leg.0 as usize];
+            let point = if i + 1 == count {
+                b
+            } else {
+                self.nodes[edge.to as usize]
+            };
+            coords.push([point.lon, point.lat]);
+            leg.1 *= edge.dist_m as f64;
+        }
+        let total_m = legs.iter().map(|(_, d)| d).sum::<f64>();
         let speed_mps = match profile {
             TravelProfile::Walk => 1.35, // ~4.86 km/h
             TravelProfile::Bike => 4.20, // ~15.1 km/h
         };
         let duration_s = total_m / speed_mps;
-        let maneuvers = self.extract_maneuvers(&nodes_path, &edges_path);
+        let maneuvers = self.extract_maneuvers(&coords, &legs, profile);
 
         RouteResult {
             ok: true,
@@ -529,24 +645,14 @@ impl RoutingGraph {
         }
     }
 
-    fn extract_maneuvers(&self, nodes_path: &[u32], edges_path: &[u32]) -> Vec<Maneuver> {
+    fn extract_maneuvers(
+        &self,
+        coords: &[[f64; 2]],
+        legs: &[(u32, f64)],
+        profile: TravelProfile,
+    ) -> Vec<Maneuver> {
+        debug_assert_eq!(coords.len(), legs.len() + 1);
         let mut out = Vec::new();
-        if edges_path.is_empty() {
-            if let Some(&n0) = nodes_path.first() {
-                let gn = self.nodes[n0 as usize];
-                out.push(Maneuver {
-                    index: 0,
-                    instruction_vi: "Đến đích".to_string(),
-                    street_name: String::new(),
-                    distance_m: 0.0,
-                    lat: gn.lat,
-                    lon: gn.lon,
-                    bearing_after: 0.0,
-                });
-            }
-            return out;
-        }
-
         let edge_bearing = |ei: u32| -> f64 {
             let e = &self.edges[ei as usize];
             let a = self.nodes[e.from as usize];
@@ -558,10 +664,9 @@ impl RoutingGraph {
             self.strings.get(id).cloned().unwrap_or_default()
         };
 
-        let first_e = edges_path[0];
-        let first_n = self.nodes[nodes_path[0] as usize];
+        let first_e = legs[0].0;
         let first_street = edge_name(first_e);
-        let mut accum_dist = self.edges[first_e as usize].dist_m as f64;
+        let mut accum_dist = legs[0].1;
         let mut prev_b = edge_bearing(first_e);
 
         out.push(Maneuver {
@@ -573,18 +678,16 @@ impl RoutingGraph {
             },
             street_name: first_street.clone(),
             distance_m: accum_dist,
-            lat: first_n.lat,
-            lon: first_n.lon,
+            lat: coords[0][1],
+            lon: coords[0][0],
             bearing_after: prev_b,
         });
 
         let mut prev_name = first_street;
-        for idx in 1..edges_path.len() {
-            let ei = edges_path[idx];
+        for (idx, &(ei, step_d)) in legs.iter().enumerate().skip(1) {
             let b = edge_bearing(ei);
             let delta = shortest_angle_delta(prev_b, b);
             let sname = edge_name(ei);
-            let step_d = self.edges[ei as usize].dist_m as f64;
 
             let turn_cmd = if delta >= 45.0 && delta <= 135.0 {
                 Some("Rẽ phải")
@@ -601,11 +704,32 @@ impl RoutingGraph {
             };
 
             let name_changed = !sname.is_empty() && sname != prev_name;
-            if turn_cmd.is_some() || (name_changed && accum_dist > 25.0) {
+            // Only silence shallow bends with identical unnamed through-links.
+            // A branch, road transition, crossing or sharp turn is a decision.
+            let incoming = &self.edges[legs[idx - 1].0 as usize];
+            let outgoing = &self.edges[ei as usize];
+            let pivot = outgoing.from as usize;
+            let shape_only = delta.abs() < 45.0
+                && sname.is_empty()
+                && incoming.name_id == outgoing.name_id
+                && incoming.hw_code == outgoing.hw_code
+                && incoming.flags == outgoing.flags
+                && outgoing.flags & (FLAG_CROSSING | FLAG_STEPS | FLAG_BRIDGE | FLAG_TUNNEL) == 0
+                && incoming.from != outgoing.to
+                && self.adj_edges
+                    [self.adj_offsets[pivot] as usize..self.adj_offsets[pivot + 1] as usize]
+                    .iter()
+                    .all(|id| {
+                        let option = &self.edges[*id as usize];
+                        option.to == incoming.from
+                            || option.to == outgoing.to
+                            || !Self::edge_allowed(option, profile)
+                    });
+            if (turn_cmd.is_some() && !shape_only) || (name_changed && accum_dist > 25.0) {
                 if let Some(last) = out.last_mut() {
                     last.distance_m = accum_dist;
                 }
-                let node = self.nodes[self.edges[ei as usize].from as usize];
+
                 let action = turn_cmd.unwrap_or("Tiếp tục đi thẳng");
                 let instr = if sname.is_empty() {
                     action.to_string()
@@ -617,8 +741,8 @@ impl RoutingGraph {
                     instruction_vi: instr,
                     street_name: sname.clone(),
                     distance_m: step_d,
-                    lat: node.lat,
-                    lon: node.lon,
+                    lat: coords[idx][1],
+                    lon: coords[idx][0],
                     bearing_after: b,
                 });
                 accum_dist = step_d;
@@ -633,15 +757,14 @@ impl RoutingGraph {
         if let Some(last) = out.last_mut() {
             last.distance_m = accum_dist;
         }
-        if let Some(&last_n_idx) = nodes_path.last() {
-            let ln = self.nodes[last_n_idx as usize];
+        if let Some(ln) = coords.last() {
             out.push(Maneuver {
                 index: out.len(),
                 instruction_vi: "Đến đích".to_string(),
                 street_name: String::new(),
                 distance_m: 0.0,
-                lat: ln.lat,
-                lon: ln.lon,
+                lat: ln[1],
+                lon: ln[0],
                 bearing_after: prev_b,
             });
         }
@@ -651,6 +774,10 @@ impl RoutingGraph {
 
 /// Stateful route matcher with sustained deviation detection and prompt deduplication.
 pub struct RouteMatcher {
+    profile: TravelProfile,
+    navigable: bool,
+    last_fix_ms: Option<i64>,
+    near_destination_since_ms: Option<i64>,
     coords: Vec<[f64; 2]>, // [lon, lat]
     cum_m: Vec<f64>,
     maneuvers: Vec<Maneuver>,
@@ -673,7 +800,18 @@ impl RouteMatcher {
             cum_m.push(total);
         }
         let mut maneuver_along_m = Vec::with_capacity(route.maneuvers.len());
+        // Prefer route order at repeated intersections.
+        let mut cursor = 0;
         for m in &route.maneuvers {
+            if let Some(offset) = route.coordinates[cursor..]
+                .iter()
+                .position(|p| *p == [m.lon, m.lat])
+            {
+                cursor += offset;
+                maneuver_along_m.push(cum_m[cursor]);
+                cursor += 1;
+                continue;
+            }
             let mut best_along = 0.0;
             let mut best_d = f64::INFINITY;
             for i in 1..route.coordinates.len() {
@@ -688,6 +826,10 @@ impl RouteMatcher {
             maneuver_along_m.push(best_along);
         }
         Self {
+            profile: route.profile,
+            navigable: route.ok && route.coordinates.len() >= 2 && total.is_finite() && total > 0.0,
+            last_fix_ms: None,
+            near_destination_since_ms: None,
             coords: route.coordinates.clone(),
             cum_m,
             maneuvers: route.maneuvers.clone(),
@@ -708,21 +850,36 @@ impl RouteMatcher {
         heading_deg: Option<f64>,
     ) -> MatchState {
         let total_m = *self.cum_m.last().unwrap_or(&0.0);
-        if self.coords.len() < 2 {
-            return MatchState {
-                on_route: false,
-                distance_to_route_m: 0.0,
-                along_route_m: 0.0,
-                remaining_m: 0.0,
-                active_maneuver_idx: 0,
-                distance_to_next_maneuver_m: 0.0,
-                next_instruction_vi: "Đến đích".to_string(),
-                voice_prompt_vi: None,
-                reroute_needed: false,
-                arrived: true,
-            };
+        if !self.navigable
+            || monotonic_ms < 0
+            || self.last_fix_ms.is_some_and(|t| monotonic_ms <= t)
+        {
+            return MatchState::default();
         }
+        if !(-90.0..=90.0).contains(&lat)
+            || !(-180.0..=180.0).contains(&lon)
+            || !(0.0..=35.0).contains(&accuracy_m)
+        {
+            self.near_destination_since_ms = None;
+            return MatchState::default();
+        }
+        let elapsed = self.last_fix_ms.map_or(0, |t| monotonic_ms - t);
+        if elapsed > 10_000 {
+            self.off_route_streak = 0;
+            self.off_route_start_ms = None;
+            self.near_destination_since_ms = None;
+        }
+        self.last_fix_ms = Some(monotonic_ms);
 
+        // At a folded route, the destination may be just across a narrow
+        // street from the origin. Prefer the nearby, reachable arm while
+        // its residual is consistent with this fix's accuracy. Don't
+        // hard-lock after a real signal gap or when no local arm fits.
+        let horizon = self.last_along_m
+            + self.profile.max_speed_mps() * elapsed as f64 / 1000.
+            + (2. * accuracy_m).max(10.);
+        let mut local = None;
+        let mut local_score = f64::INFINITY;
         let mut best_score = f64::INFINITY;
         let mut best_dist = f64::INFINITY;
         let mut best_along = self.last_along_m;
@@ -744,6 +901,15 @@ impl RouteMatcher {
                     score += (h_diff - 75.0) * 0.25;
                 }
             }
+            if elapsed <= 10_000
+                && seg_along <= horizon
+                && seg_along + 20. >= self.last_along_m
+                && d <= accuracy_m.max(5.)
+                && score < local_score
+            {
+                local = Some((d, seg_along));
+                local_score = score;
+            }
             if score < best_score {
                 best_score = score;
                 best_dist = d;
@@ -751,6 +917,12 @@ impl RouteMatcher {
             }
         }
 
+        if best_along > horizon {
+            if let Some((d, along)) = local {
+                best_dist = d;
+                best_along = along;
+            }
+        }
         let off_threshold = (accuracy_m * 1.5).max(28.0);
         let on_route = best_dist <= off_threshold;
         if on_route {
@@ -771,12 +943,28 @@ impl RouteMatcher {
         let reroute_needed = !on_route && self.off_route_streak >= 3 && off_dur_ms >= 8_000;
 
         let remaining_m = (total_m - self.last_along_m).max(0.0);
-        let arrived = remaining_m <= 15.0 && on_route;
+        let end = self.coords[self.coords.len() - 1];
+        let passed_turns = self.maneuvers.len() <= 2
+            || remaining_m < 0.05
+            || self.last_along_m > self.maneuver_along_m[self.maneuvers.len() - 2] + 1.;
+        let near_end = on_route
+            && passed_turns
+            && accuracy_m <= 18.
+            && remaining_m <= 15.
+            && self.last_along_m >= 0.5 * total_m
+            && haversine_m(lat, lon, end[1], end[0]) <= 15.;
+        let arrived = if near_end {
+            let since = self.near_destination_since_ms.get_or_insert(monotonic_ms);
+            monotonic_ms - *since >= 900
+        } else {
+            self.near_destination_since_ms = None;
+            false
+        };
 
         // Active upcoming maneuver
         let mut next_idx = self.maneuvers.len().saturating_sub(1);
         for (i, &m_along) in self.maneuver_along_m.iter().enumerate() {
-            if m_along > self.last_along_m + 6.0 {
+            if i > 0 && remaining_m >= 0.05 && m_along + 1.0 >= self.last_along_m {
                 next_idx = i;
                 break;
             }
@@ -795,18 +983,46 @@ impl RouteMatcher {
         // Deduplicated TTS cue
         let mut voice_prompt_vi = None;
         let seen = self.spoken_tier.entry(next_idx).or_insert(0);
+        let (prepare_m, turn_m) = match self.profile {
+            TravelProfile::Walk => (45., 8.),
+            TravelProfile::Bike => (110., 24.),
+        };
+        let destination = next_idx + 1 >= self.maneuvers.len();
         if arrived && (*seen & 4) == 0 {
             *seen |= 4;
             voice_prompt_vi = Some("Bạn đã đến đích".to_string());
-        } else if on_route && dist_next <= 25.0 && (*seen & 2) == 0 {
+        } else if !destination && on_route && dist_next <= turn_m && (*seen & 2) == 0 {
             *seen |= 2;
-            voice_prompt_vi = Some(instr.clone());
-        } else if on_route && dist_next > 35.0 && dist_next <= 100.0 && (*seen & 1) == 0 {
+            voice_prompt_vi = Some(if dist_next <= 3. {
+                instr.clone()
+            } else {
+                format!("Còn {} mét, {}", dist_next.round() as i32, instr)
+            });
+        } else if !destination
+            && on_route
+            && dist_next > 1.5 * turn_m
+            && dist_next <= prepare_m
+            && (*seen & 1) == 0
+        {
             *seen |= 1;
             voice_prompt_vi = Some(format!("Trong {} mét, {}", dist_next.round() as i32, instr));
         }
 
+        let next_vertex_idx = self
+            .cum_m
+            .partition_point(|d| *d <= self.last_along_m)
+            .clamp(1, self.coords.len() - 1);
+        let a = self.coords[next_vertex_idx - 1];
+        let b = self.coords[next_vertex_idx];
+        let start = self.cum_m[next_vertex_idx - 1];
+        let portion = ((self.last_along_m - start)
+            / (self.cum_m[next_vertex_idx] - start).max(0.001))
+        .clamp(0., 1.);
         MatchState {
+            valid_fix: true,
+            next_vertex_idx,
+            matched_lat: a[1] + portion * (b[1] - a[1]),
+            matched_lon: a[0] + portion * (b[0] - a[0]),
             on_route,
             distance_to_route_m: best_dist,
             along_route_m: self.last_along_m,

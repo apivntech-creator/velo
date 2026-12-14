@@ -1,0 +1,175 @@
+{
+  "manifest": {
+    "portals": [
+      411919798
+    ],
+    "schema": 2,
+    "semantics": "directed-via-node-v2",
+    "shards": [
+      {
+        "bounds": {
+          "east": 1066865164,
+          "north": 107924342,
+          "south": 107921844,
+          "west": 1066863122
+        },
+        "bytes": 444,
+        "id": 1,
+        "neighbor": 2,
+        "profiles": 5,
+        "sha256": "e68310598696ded32ed897c188737c48d9525dbe178639cb6abc137c770ec526"
+      },
+      {
+        "bounds": {
+          "east": 1066866725,
+          "north": 107924342,
+          "south": 107921844,
+          "west": 1066865164
+        },
+        "bytes": 446,
+        "id": 2,
+        "neighbor": 1,
+        "profiles": 5,
+        "sha256": "339bc90536d8e1415fa6032b63044a27b6eff626186b02d7ea531f871d7a3d6f"
+      }
+    ],
+    "snapshot": 20261212000000,
+    "turns": [
+      {
+        "from_edge": 470696306147334,
+        "relation_id": 15625116,
+        "tags": {
+          "restriction": "no_left_turn",
+          "type": "restriction"
+        },
+        "to_edge": 73641446342663,
+        "via_node": 411919798
+      }
+    ]
+  },
+  "payloads": [
+    {
+      "bounds": {
+        "east": 1066865164,
+        "north": 107924342,
+        "south": 107921844,
+        "west": 1066863122
+      },
+      "edges": [
+        {
+          "flags": 5,
+          "from": 11945620237,
+          "hw_code": 8,
+          "id": 73641446342662,
+          "to": 411919798
+        },
+        {
+          "flags": 5,
+          "from": 411919798,
+          "hw_code": 8,
+          "id": 73641446342663,
+          "to": 11945620237
+        }
+      ],
+      "id": 1,
+      "neighbor": 2,
+      "nodes": [
+        {
+          "id": 11945620237,
+          "lat_e7": 107921845,
+          "lon_e7": 1066863122
+        },
+        {
+          "id": 411919798,
+          "lat_e7": 107924341,
+          "lon_e7": 1066865164
+        }
+      ],
+      "profiles": 5,
+      "schema": 2,
+      "snapshot": 20261212000000
+    },
+    {
+      "bounds": {
+        "east": 1066866725,
+        "north": 107924342,
+        "south": 107921844,
+        "west": 1066865164
+      },
+      "edges": [
+        {
+          "flags": 5,
+          "from": 12997185877,
+          "hw_code": 8,
+          "id": 470696306147334,
+          "to": 411919798
+        },
+        {
+          "flags": 1,
+          "from": 411919798,
+          "hw_code": 8,
+          "id": 470696306147335,
+          "to": 12997185877
+        }
+      ],
+      "id": 2,
+      "neighbor": 1,
+      "nodes": [
+        {
+          "id": 12997185877,
+          "lat_e7": 107922068,
+          "lon_e7": 1066866725
+        },
+        {
+          "id": 411919798,
+          "lat_e7": 107924341,
+          "lon_e7": 1066865164
+        }
+      ],
+      "profiles": 5,
+      "schema": 2,
+      "snapshot": 20261212000000
+    }
+  ],
+  "source": {
+    "credit": "© OpenStreetMap contributors, ODbL 1.0; extract via BBBike",
+    "members": [
+      [
+        "way",
+        224445489,
+        "from"
+      ],
+      [
+        "node",
+        411919798,
+        "via"
+      ],
+      [
+        "way",
+        35114978,
+        "to"
+      ]
+    ],
+    "pbf_sha256": "6f2fc93145966739bdbdcb8d6ddc277aff1b27e29a6cfc4fac45cb40024c4819",
+    "ways": {
+      "224445489": {
+        "name": "Hai Bà Trưng",
+        "refs": [
+          13468959703,
+          14345740769,
+          12997185877,
+          411919798
+        ]
+      },
+      "35114978": {
+        "name": "Hoàng Sa",
+        "refs": [
+          411919803,
+          2230574807,
+          11945620237,
+          411919798
+        ]
+      }
+    }
+  }
+}

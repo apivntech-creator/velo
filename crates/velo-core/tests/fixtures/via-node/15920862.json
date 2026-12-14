@@ -1,0 +1,173 @@
+{
+  "manifest": {
+    "portals": [
+      411926524
+    ],
+    "schema": 2,
+    "semantics": "directed-via-node-v2",
+    "shards": [
+      {
+        "bounds": {
+          "east": 1066962001,
+          "north": 107915965,
+          "south": 107911856,
+          "west": 1066961828
+        },
+        "bytes": 444,
+        "id": 1,
+        "neighbor": 2,
+        "profiles": 5,
+        "sha256": "18260ffe83f19a94ff63e8f7bca2dfb931d6e4199aac8068105519d77471a92f"
+      },
+      {
+        "bounds": {
+          "east": 1066966426,
+          "north": 107915965,
+          "south": 107911856,
+          "west": 1066962001
+        },
+        "bytes": 444,
+        "id": 2,
+        "neighbor": 1,
+        "profiles": 5,
+        "sha256": "b01ac3db824020eb7d98f02459b4ee104ab74923387c931072a9cea42832071c"
+      }
+    ],
+    "snapshot": 20261212000000,
+    "turns": [
+      {
+        "from_edge": 2469355849777154,
+        "relation_id": 15920862,
+        "tags": {
+          "except": "bicycle;motorcycle",
+          "restriction": "no_left_turn",
+          "type": "restriction"
+        },
+        "to_edge": 73637577097218,
+        "via_node": 411926524
+      }
+    ]
+  },
+  "payloads": [
+    {
+      "bounds": {
+        "east": 1066962001,
+        "north": 107915965,
+        "south": 107911856,
+        "west": 1066961828
+      },
+      "edges": [
+        {
+          "flags": 5,
+          "from": 411926524,
+          "hw_code": 6,
+          "id": 73637577097218,
+          "to": 13513781586
+        },
+        {
+          "flags": 5,
+          "from": 13513781586,
+          "hw_code": 6,
+          "id": 73637577097219,
+          "to": 411926524
+        }
+      ],
+      "id": 1,
+      "neighbor": 2,
+      "nodes": [
+        {
+          "id": 13513781586,
+          "lat_e7": 107915597,
+          "lon_e7": 1066961828
+        },
+        {
+          "id": 411926524,
+          "lat_e7": 107915964,
+          "lon_e7": 1066962001
+        }
+      ],
+      "profiles": 5,
+      "schema": 2,
+      "snapshot": 20261212000000
+    },
+    {
+      "bounds": {
+        "east": 1066966426,
+        "north": 107915965,
+        "south": 107911856,
+        "west": 1066962001
+      },
+      "edges": [
+        {
+          "flags": 5,
+          "from": 411925996,
+          "hw_code": 10,
+          "id": 2469355849777154,
+          "to": 411926524
+        },
+        {
+          "flags": 1,
+          "from": 411926524,
+          "hw_code": 10,
+          "id": 2469355849777155,
+          "to": 411925996
+        }
+      ],
+      "id": 2,
+      "neighbor": 1,
+      "nodes": [
+        {
+          "id": 411925996,
+          "lat_e7": 107911857,
+          "lon_e7": 1066966426
+        },
+        {
+          "id": 411926524,
+          "lat_e7": 107915964,
+          "lon_e7": 1066962001
+        }
+      ],
+      "profiles": 5,
+      "schema": 2,
+      "snapshot": 20261212000000
+    }
+  ],
+  "source": {
+    "credit": "© OpenStreetMap contributors, ODbL 1.0; extract via BBBike",
+    "members": [
+      [
+        "way",
+        1177480626,
+        "from"
+      ],
+      [
+        "way",
+        35113133,
+        "to"
+      ],
+      [
+        "node",
+        411926524,
+        "via"
+      ]
+    ],
+    "pbf_sha256": "6f2fc93145966739bdbdcb8d6ddc277aff1b27e29a6cfc4fac45cb40024c4819",
+    "ways": {
+      "1177480626": {
+        "name": "Đinh Tiên Hoàng",
+        "refs": [
+          411925996,
+          411926524
+        ]
+      },
+      "35113133": {
+        "name": "Hòa Mỹ",
+        "refs": [
+          411926524,
+          13513781586,
+          411918504
+        ]
+      }
+    }
+  }
+}

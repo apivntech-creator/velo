@@ -209,7 +209,9 @@ impl TrackingEngine {
     }
 
     pub fn set_profile(&mut self, profile: TravelProfile) {
-        self.profile = profile;
+        // There is one activity type per checkpoint and exported GPX.
+        // Do not relabel recorded or recovered points on a late UI command.
+        if self.state == TrackingState::Idle { self.profile = profile; }
     }
 
     /// Idempotent Start command.
@@ -425,7 +427,9 @@ impl TrackingEngine {
         let anchor = self.last_anchor.unwrap();
         let prev_signal_ms = self.last_fix_monotonic_ms.unwrap_or(anchor.monotonic_ms);
         let dt_signal_ms = fix.monotonic_ms - prev_signal_ms;
-        let dt_s = (dt_signal_ms as f64 / 1000.0).max(0.001);
+        // A jitter sample keeps the signal alive without moving the distance
+        // anchor. Inferred speed must use the same interval as distance.
+        let anchor_s = (fix.monotonic_ms - anchor.monotonic_ms) as f64 / 1000.0;
 
         // If resuming from Pause/Interrupted OR long outage > max_gap_ms -> fresh segment, 0 bridge distance
         if self.open_new_segment_on_next_fix || dt_signal_ms > self.config.max_gap_ms {
@@ -456,7 +460,13 @@ impl TrackingEngine {
 
         // Distance from last trustworthy anchor (antimeridian-safe)
         let dist_m = haversine_m(anchor.lat, anchor.lon, fix.lat, fix.lon);
-        let max_allowed_m = dt_s * self.profile.max_speed_mps() + fix.accuracy_m;
+        // Do not let a long stationary spell authorize a jump. The last
+        // suppressed heartbeat lies within the retained jitter radius.
+        let jitter_floor_m = (fix.accuracy_m * 0.6).max(3.0);
+        let signal_s = dt_signal_ms as f64 / 1000.0;
+        let limit = self.profile.max_speed_mps();
+        let max_allowed_m = (anchor_s * limit).min(signal_s * limit + jitter_floor_m)
+            + fix.accuracy_m;
         if dist_m > max_allowed_m {
             // Isolated outlier: reject and retain last trustworthy anchor!
             // Advance last_fix_monotonic_ms only if needed? No, keep anchor timestamp for real motion delta.
@@ -468,7 +478,6 @@ impl TrackingEngine {
         self.last_fix_monotonic_ms = Some(fix.monotonic_ms);
 
         // Distinguish stationary jitter from slow walking
-        let jitter_floor_m = (fix.accuracy_m * 0.6).max(3.0);
         if dist_m < jitter_floor_m {
             // Stationary/jitter: 0 m added, anchor retained so multi-step jitter does not drift
             self.last_speed_mps = fix.speed_mps.or(Some(0.0));
@@ -484,7 +493,7 @@ impl TrackingEngine {
         let computed_speed = fix
             .speed_mps
             .filter(|s| s.is_finite() && *s >= 0.0)
-            .unwrap_or_else(|| dist_m / dt_s.max(0.1));
+            .unwrap_or_else(|| dist_m / anchor_s.max(0.1));
 
         self.last_bearing_deg = Some(computed_bearing);
         self.last_speed_mps = Some(computed_speed);

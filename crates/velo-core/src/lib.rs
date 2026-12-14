@@ -4,6 +4,7 @@ pub mod geometry3d;
 pub mod gpx;
 pub mod replay;
 pub mod routing;
+pub mod shards;
 pub mod tracking;
 pub mod vietnam;
 
