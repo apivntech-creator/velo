@@ -108,6 +108,8 @@ pub struct SessionSnapshot {
     pub last_accuracy_m: Option<f64>,
     pub last_bearing_deg: Option<f64>,
     pub last_speed_mps: Option<f64>,
+    #[serde(default)]
+    pub last_fix_ms: Option<i64>,
     pub has_reliable_fix: bool,
     pub started_utc_ms: Option<i64>,
 }
@@ -575,6 +577,7 @@ impl TrackingEngine {
             last_accuracy_m: self.last_anchor.map(|a| a.accuracy_m),
             last_bearing_deg: self.last_bearing_deg,
             last_speed_mps: self.last_speed_mps,
+            last_fix_ms: self.last_anchor.map(|x|x.monotonic_ms),
             has_reliable_fix: self.last_anchor.is_some(),
             started_utc_ms: self.started_utc_ms,
         }

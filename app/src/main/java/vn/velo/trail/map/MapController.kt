@@ -213,6 +213,8 @@ class MapController(
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             isNight = this@MapController.isNight
+            onRoadLongPress = { lat, lon -> onLongPressDestination?.invoke(lat, lon) }
+            onRoadViewport = { onCameraMoved?.invoke() }
             onArchipelagoTapped = { id, _, _, _ ->
                 val name = if (id == "vn.hoang_sa") "Quần đảo Hoàng Sa" else "Quần đảo Trường Sa"
                 onArchipelagoSelected?.invoke(id, name)
@@ -247,7 +249,20 @@ class MapController(
         }
     }
 
+    private var roadsGeoJson = VeloStyleBuilder.EMPTY_FC
+    fun displayOfflineRoads(json: String, lines: List<DoubleArray> = emptyList()) {
+        fallbackView?.apply {
+            offlineLines = lines
+            invalidate()
+        }
+        roadsGeoJson = json
+        map?.style?.takeIf { it.isFullyLoaded }
+            ?.getSourceAs<GeoJsonSource>(VeloStyleBuilder.SRC_OFFLINE_ROADS)?.setGeoJson(json)
+    }
+
+
     private fun syncAllOverlaysToStyle() {
+        displayOfflineRoads(roadsGeoJson)
         val style = map?.style ?: return
         if (!style.isFullyLoaded) return
         if (style.getImage("velo-user-arrow") == null) {
@@ -396,7 +411,8 @@ class MapController(
             fallbackView?.apply {
                 centerLat = lat
                 centerLon = lon
-                zoom = 12.0
+                zoom = 16.0
+                onRoadViewport?.invoke()
                 invalidate()
             }
             return
@@ -442,7 +458,8 @@ class MapController(
             fallbackView?.apply {
                 centerLat = lat
                 centerLon = lon
-                this.zoom = zoom.coerceAtMost(14.0)
+                this.zoom = zoom.coerceIn(3.5, 18.0)
+                onRoadViewport?.invoke()
                 invalidate()
             }
             return
@@ -471,6 +488,7 @@ class MapController(
                 centerLat = lat
                 centerLon = lon
                 zoom = z
+                onRoadViewport?.invoke()
                 invalidate()
             }
         } else {

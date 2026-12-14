@@ -20,7 +20,8 @@ data class TrackerSnapshotDto(
     val lastBearingDeg: Double?,
     val lastSpeedMps: Double?,
     val hasReliableFix: Boolean,
-    val startedUtcMs: Long?
+    val startedUtcMs: Long?,
+    val lastFixMs: Long = -1L
 )
 
 data class TrackPointDto(
@@ -72,7 +73,8 @@ data class RouteResultDto(
     val durationS: Double,
     val coordinates: List<Pair<Double, Double>>, // lon, lat
     val maneuvers: List<ManeuverDto>,
-    val rawJson: String
+    val rawJson: String,
+    val previewOnly: Boolean = false
 )
 
 data class MatchStateDto(
@@ -146,6 +148,8 @@ object VeloNative {
     external fun nativeValidateVietnam(islandsJson: String): String
     external fun nativeSha256(bytes: ByteArray): String
     external fun nativeSearchPlaces(query: String, limit: Int): String
+    external fun nativeDisplayOnly(lat: Double, lon: Double): Boolean
+    external fun nativeRegional(profile: String, window: ByteArray, lat: Double, lon: Double, destLat: Double, destLon: Double, zoom: Double): String
     external fun nativeComputeRoute(
         profile: String,
         startLat: Double,
@@ -246,7 +250,8 @@ object VeloNative {
             lastBearingDeg = optD("last_bearing_deg"),
             lastSpeedMps = optD("last_speed_mps"),
             hasReliableFix = o.optBoolean("has_reliable_fix", false),
-            startedUtcMs = optL("started_utc_ms")
+            startedUtcMs = optL("started_utc_ms"),
+            lastFixMs = optL("last_fix_ms") ?: -1L
         )
     }
 
@@ -329,7 +334,8 @@ object VeloNative {
             durationS = o.optDouble("duration_s", 0.0),
             coordinates = coords,
             maneuvers = mans,
-            rawJson = jsonStr
+            rawJson = jsonStr,
+            previewOnly = o.optBoolean("preview_only", false)
         )
     }
 

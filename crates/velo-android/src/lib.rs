@@ -599,3 +599,77 @@ pub extern "system" fn Java_vn_velo_trail_nativebridge_VeloNative_nativeExportGp
 fn _keep_jni_false() -> jboolean {
     JNI_FALSE
 }
+
+// Display anchors in the offline island layer are not evidence of access.
+// Use its bounds, not a broad longitude cutoff that also swallows coastal towns.
+fn display_only(lat: f64, lon: f64) -> bool {
+    let Ok(g) = global_state().lock() else {
+        return true;
+    };
+    let mut groups = 0;
+    for feature in &g.islands {
+        if feature.kind != "archipelago" {
+            continue;
+        }
+        let Some([west, south, east, north]) = feature.bounds else {
+            return true;
+        };
+        groups += 1;
+        if (west..=east).contains(&lon) && (south..=north).contains(&lat) {
+            return true;
+        }
+    }
+    groups < 2
+}
+
+#[no_mangle]
+pub extern "system" fn Java_vn_velo_trail_nativebridge_VeloNative_nativeDisplayOnly(
+    _env: JNIEnv,
+    _cls: JClass,
+    lat: jdouble,
+    lon: jdouble,
+) -> jni::sys::jboolean {
+    u8::from(display_only(lat, lon))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_vn_velo_trail_nativebridge_VeloNative_nativeRegional(
+    mut env: JNIEnv,
+    _cls: JClass,
+    profile: JString,
+    window: JByteArray,
+    lat: jdouble,
+    lon: jdouble,
+    dest_lat: jdouble,
+    dest_lon: jdouble,
+    zoom: jdouble,
+) -> jstring {
+    run_str(&mut env, |env| {
+        let mode = match jstr(env, &profile)?.as_str() {
+            "walk" => TravelProfile::Walk,
+            "bike" => TravelProfile::Bike,
+            _ => return Err("profile".into()),
+        };
+        if display_only(lat, lon) || (zoom <= 0.0 && display_only(dest_lat, dest_lon)) {
+            return Err("overview_only".into());
+        }
+        let n = env.get_array_length(&window).map_err(|_| "window")?;
+        if n <= 0 || n as usize > velo_core::regional::MAX_WINDOW {
+            return Err("window_size".into());
+        }
+        let data = env.convert_byte_array(&window).map_err(|_| "window")?;
+        if zoom > 0.0 {
+            return velo_core::regional::roads(&data, mode, lat, lon, zoom).map_err(str::to_string);
+        }
+        let result = velo_core::regional::route(&data, mode, (lat, lon), (dest_lat, dest_lon))?;
+        let direct = velo_core::geo::haversine_m(lat, lon, dest_lat, dest_lon);
+        if result.ok && result.distance_m > (4.0 * direct).max(1000.0) {
+            // Extreme detours can indicate missing links (e.g. a river crossing).
+            // Keep the geometry inspectable but do not activate guidance.
+            let mut preview = serde_json::to_value(result).map_err(|e| e.to_string())?;
+            preview["preview_only"] = true.into();
+            return Ok(preview.to_string());
+        }
+        serde_json::to_string(&result).map_err(|e| e.to_string())
+    })
+}

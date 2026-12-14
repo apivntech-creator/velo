@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.security.MessageDigest
+import java.security.DigestInputStream
 
 plugins {
     id("com.android.application")
@@ -13,11 +15,40 @@ val signingProps = Properties().apply {
 }
 
 val veloAbiProp = (project.findProperty("veloAbi") as String?) ?: "arm64-v8a"
+// Opt-in for local debug builds only. Do not add country bytes to source control.
+val offlineAtlas = providers.gradleProperty("veloAtlas").orNull?.let { rootProject.file(it) }
+val atlasDir = layout.buildDirectory.dir("generated/veloAtlas")
+val prepareAtlas = tasks.register("prepareVeloAtlas") {
+    if (offlineAtlas != null) {
+        val input = offlineAtlas
+        inputs.file(input)
+        outputs.dir(atlasDir)
+        doLast {
+            check(input.length() == 262719909L) { "Atlas length mismatch" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val output = atlasDir.get().file("regional/Velo-VietNam.velo").asFile
+            output.parentFile.mkdirs()
+            DigestInputStream(input.inputStream(), digest).use { src ->
+                output.outputStream().use { dst -> src.copyTo(dst, 128 * 1024) }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            check(hash == "ba45eb58ef90ce8832a95aaa591ef38d645f001b3700dfeacadbae58e3afa484") {
+                "The selected atlas does not match the verified road edition"
+            }
+        }
+    }
+}
+
+if (offlineAtlas != null) {
+    tasks.matching { it.name == "preDebugBuild" || it.name == "mergeDebugAssets" }
+        .configureEach { dependsOn(prepareAtlas) }
+}
+
 val generatedJniDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
     namespace = "vn.velo.trail"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
@@ -46,6 +77,8 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".regions"
+            versionNameSuffix = if (offlineAtlas == null) "-regions.2" else "-regions.3-all"
             ndk {
                 abiFilters.clear()
                 abiFilters.addAll(veloAbiProp.split(",").map { it.trim() }.filter { it.isNotEmpty() })
@@ -75,7 +108,14 @@ android {
         jvmTarget = "17"
     }
 
+    androidResources {
+        noCompress += "velo"
+    }
+
     sourceSets {
+        if (offlineAtlas != null) {
+            getByName("debug").assets.srcDir(atlasDir.get().asFile)
+        }
         getByName("main") {
             jniLibs.srcDir(generatedJniDir)
         }
@@ -172,9 +212,32 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+}
+
+// Upgrade only the independent local preview, not the release package.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { it.versionCode.set(if (offlineAtlas == null) 6 else 7) }
+    }
+}
+
+// Optional host-JNI test of the document picker and Android navigation card.
+if (System.getenv("VELO_TEST_ARCHIVE") != null) {
+    android.sourceSets.getByName("test").java.srcDir("src/regionalTest/java")
+    android.testOptions.unitTests.isIncludeAndroidResources = true
+    dependencies { testImplementation("org.robolectric:robolectric:4.16") }
+    tasks.withType<Test>().configureEach {
+        systemProperty("velo.expectEmbedded", (offlineAtlas != null).toString())
+        systemProperty("java.library.path", requireNotNull(System.getenv("VELO_HOST_JNI")))
+        System.getenv("VELO_ROBO_JARS")?.let {
+            systemProperty("robolectric.dependency.dir", it)
+            systemProperty("robolectric.offline", "true")
+        }
+    }
 }

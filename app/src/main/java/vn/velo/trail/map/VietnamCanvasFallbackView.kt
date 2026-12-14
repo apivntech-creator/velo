@@ -63,6 +63,9 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
     var centerLon: Double = 109.7
     var zoom: Double = 4.9
 
+    var offlineLines: List<DoubleArray> = emptyList()
+    var onRoadLongPress: ((Double, Double) -> Unit)? = null
+    var onRoadViewport: (() -> Unit)? = null
     var onArchipelagoTapped: ((id: String, lat: Double, lon: Double, zoom: Double) -> Unit)? = null
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -93,13 +96,27 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val factor = detector.scaleFactor.toDouble()
-            zoom = (zoom + ln(factor) / ln(2.0)).coerceIn(3.5, 14.0)
+            zoom = (zoom + ln(factor) / ln(2.0)).coerceIn(3.5, 18.0)
+            onRoadViewport?.invoke()
             invalidate()
             return true
         }
     })
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+
+        override fun onLongPress(e: MotionEvent) {
+            if (scaleDetector.isInProgress) return
+            val worldPx = 512.0 * 2.0.pow(zoom) * resources.displayMetrics.density
+            val (cx, cy) = toMerc01(centerLat, centerLon)
+            val x = cx + (e.x - width * 0.5) / worldPx
+            val y = cy + (e.y - height * 0.5) / worldPx
+            if (x in 0.0..1.0 && y in 0.0..1.0) {
+                onRoadLongPress?.invoke(Math.toDegrees(atan(sinh(PI * (1.0 - 2.0 * y)))), x * 360.0 - 180.0)
+            }
+        }
+
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             val worldPx = 512.0 * 2.0.pow(zoom) * resources.displayMetrics.density
             val (cx, cy) = toMerc01(centerLat, centerLon)
@@ -107,6 +124,7 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
             val ncy = (cy + distanceY / worldPx).coerceIn(0.05, 0.95)
             centerLon = ncx * 360.0 - 180.0
             centerLat = Math.toDegrees(atan(sinh(PI * (1.0 - 2.0 * ncy))))
+            onRoadViewport?.invoke()
             invalidate()
             return true
         }
@@ -117,6 +135,7 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
                     centerLat = isl.lat
                     centerLon = isl.lon
                     zoom = isl.zoomTarget
+                    onRoadViewport?.invoke()
                     invalidate()
                     onArchipelagoTapped?.invoke(isl.id, isl.lat, isl.lon, isl.zoomTarget)
                     return true
@@ -195,6 +214,7 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
             centerLat = pose.lat
             centerLon = pose.lon
             zoom = pose.zoom
+            onRoadViewport?.invoke()
             invalidate()
         } catch (_: Throwable) {
         }
@@ -255,6 +275,19 @@ class VietnamCanvasFallbackView @JvmOverloads constructor(
                 canvas.drawPath(path, landPaint)
                 if (isVn) canvas.drawPath(path, landStrokePaint)
             }
+        }
+
+        if (zoom >= 13.0 && offlineLines.isNotEmpty()) {
+            routePaint.strokeWidth = 2f * d
+            routePaint.color = Color.parseColor(if (isNight) "#7D97AC" else "#839497")
+            val roads = Path()
+            for (line in offlineLines) {
+                for (i in line.indices step 2) {
+                    val (x, y) = project(line[i + 1], line[i], d)
+                    if (i == 0) roads.moveTo(x, y) else roads.lineTo(x, y)
+                }
+            }
+            canvas.drawPath(roads, routePaint)
         }
 
         // Planned & recorded paths

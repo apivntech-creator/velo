@@ -3,6 +3,7 @@ pub mod geo;
 pub mod geometry3d;
 pub mod gpx;
 pub mod replay;
+pub mod regional;
 pub mod routing;
 pub mod shards;
 pub mod tracking;

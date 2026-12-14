@@ -24,6 +24,7 @@ class VeloStyleBuilder(context: Context) {
         const val SRC_3D_ROOFS = "velo-3d-roofs"
         const val SRC_3D_FACADES = "velo-3d-facades"
         const val SRC_3D_FOLIAGE = "velo-3d-foliage"
+        const val SRC_OFFLINE_ROADS = "velo-regional-roads"
         const val SRC_ROUTE_PLANNED = "velo-route-planned"
         const val SRC_ROUTE_REMAINING = "velo-route-remaining"
         const val SRC_TRACK_RECORDED = "velo-track-recorded"
@@ -88,6 +89,7 @@ class VeloStyleBuilder(context: Context) {
             put(SRC_3D_ROOFS, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
             put(SRC_3D_FACADES, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
             put(SRC_3D_FOLIAGE, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
+            put(SRC_OFFLINE_ROADS, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
             put(SRC_ROUTE_PLANNED, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
             put(SRC_ROUTE_REMAINING, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
             put(SRC_TRACK_RECORDED, JSONObject().apply { put("type", "geojson"); put("data", emptyFc) })
@@ -278,6 +280,27 @@ class VeloStyleBuilder(context: Context) {
                 })
             })
         }
+
+        // Locally generated OSM road centerlines, beneath navigation overlays.
+        layers.put(layer("regional-casing", "line", SRC_OFFLINE_ROADS) {
+            put("minzoom", 13)
+            put("paint", JSONObject().put("line-color", roadCasing)
+                .put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],13,2.6,18,13]""")))
+        })
+        layers.put(layer("regional-roads", "line", SRC_OFFLINE_ROADS) {
+            put("minzoom", 13)
+            put("paint", JSONObject().put("line-color", JSONArray("""["case",[">=",["get","h"],8],"$roadMajor","$roadMinor"]"""))
+                .put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],13,1.3,18,10]""")))
+        })
+        layers.put(layer("regional-street-labels", "symbol", SRC_OFFLINE_ROADS) {
+            put("minzoom", 15)
+            put("layout", JSONObject().put("symbol-placement", "line").put("symbol-spacing", 280)
+                .put("text-field", JSONArray("""["get","n"]""")).put("text-size", 12.0)
+                .put("text-font", JSONArray("""["Noto Sans Regular"]""")))
+            put("paint", JSONObject().put("text-color", if (isNight) "#F1FAFF" else "#123637")
+                .put("text-halo-color", if (isNight) "#0E202A" else "#FFFFFF").put("text-halo-width", 1.4))
+        })
+
 
         // 5. Route & Recorded Track Layers (ALWAYS prioritized ABOVE decorative geometry!)
         layers.put(layer("route-planned-casing", "line", SRC_ROUTE_PLANNED) {

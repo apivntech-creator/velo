@@ -55,6 +55,8 @@ import vn.velo.trail.nativebridge.TrackerSnapshotDto
 import vn.velo.trail.nativebridge.VeloNative
 import vn.velo.trail.service.SessionStateBus
 import vn.velo.trail.service.TrackingForegroundService
+import java.io.File
+import vn.velo.trail.data.RoadArchive
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -123,6 +125,143 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgPool = Executors.newSingleThreadExecutor()
+
+    private val roadArchive by lazy { RoadArchive(File(filesDir, "regional")) }
+    private val bundledRoads by lazy {
+        assets.list("regional")?.contains("Velo-VietNam.velo") == true
+    }
+    private var atlasProgress: Int? = null
+    private var atlasIssue: String? = null
+
+    private fun startEmbeddedRoads() {
+        if (atlasProgress != null) return
+        atlasProgress = 0
+        atlasIssue = null
+        refreshStatusPill()
+        bgPool.execute {
+            val outcome = runCatching {
+                roadArchive.prepareEmbedded({
+                    assets.open("regional/Velo-VietNam.velo", android.content.res.AssetManager.ACCESS_STREAMING)
+                }) { percent ->
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            atlasProgress = percent
+                            refreshStatusPill()
+                        }
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                atlasProgress = null
+                if (outcome.isFailure) {
+                    atlasIssue = "Không mở được gói đường · Thử lại trong Lớp bản đồ"
+                    toast("Cần trống khoảng 290 MB để mở gói Việt Nam. Kiểm tra dung lượng rồi thử lại.")
+                }
+                refreshRoads()
+            }
+        }
+    }
+
+    private var selectedOrigin: Pair<Double,Double>? = null
+    private var routeGeneration = 0L
+    private var viewGeneration = 0L
+    private var routing = false
+    private var lastMatched = -1L
+    private var lastRetry = -1L
+    private val importRoads = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            toast("Đang kiểm tra gói ngoại tuyến...")
+            bgPool.execute {
+                val result = runCatching {
+                    roadArchive.installDocuments(contentResolver, uris)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    result.onSuccess {
+                        clearNavigationAndRoute()
+                        selectedOrigin = null
+                        refreshRoads()
+                        toast("Đã nhập " + it.title + ". Phóng to, nhấn giữ đường để chọn điểm đi và đích.")
+                    }.onFailure {
+                        toast(if (it is IllegalArgumentException || it is IllegalStateException)
+                            it.message ?: "Tệp không hợp lệ." else "Không nhập được gói. Kiểm tra tệp và dung lượng trống.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun toast(text: String) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    }
+
+    private fun refreshRoads() {
+        refreshStatusPill()
+        val request = ++viewGeneration
+        val camera = mapController.map?.cameraPosition
+        val fallback = mapController.fallbackView
+        val zoom = camera?.zoom ?: fallback?.zoom ?: return
+        val point = camera?.target?.let { it.latitude to it.longitude }
+            ?: fallback?.let { it.centerLat to it.centerLon } ?: return
+        if (atlasProgress != null || atlasIssue != null || !roadArchive.installed || zoom < 13) {
+            mapController.displayOfflineRoads(VeloStyleBuilder.EMPTY_FC)
+            return
+        }
+        val mode = currentProfile
+        mainHandler.postDelayed({
+            if (request == viewGeneration && !isFinishing && !isDestroyed) {
+                bgPool.execute {
+                    val json = runCatching {
+                        val data = roadArchive.window(point, point, zoom)
+                        VeloNative.nativeRegional(mode, data, point.first, point.second, 0.0, 0.0, zoom)
+                            .takeIf { it.startsWith("{\"type\":\"FeatureCollection\"") }
+                    }.getOrNull() ?: VeloStyleBuilder.EMPTY_FC
+                    val lines = if (fallback == null) emptyList() else runCatching {
+                        val features = JSONObject(json).getJSONArray("features")
+                        List(features.length()) { i ->
+                            val xy = features.getJSONObject(i).getJSONObject("geometry").getJSONArray("coordinates")
+                            DoubleArray(xy.length() * 2) { j -> xy.getJSONArray(j / 2).getDouble(j % 2) }
+                        }
+                    }.getOrDefault(emptyList())
+                    runOnUiThread {
+                        if (request == viewGeneration && !isDestroyed && !isFinishing) {
+                            mapController.displayOfflineRoads(json, lines)
+                        }
+                    }
+                }
+            }
+        }, 160)
+    }
+
+    private fun currentFix(): TrackerSnapshotDto? = SessionStateBus.latestSnapshot?.takeIf {
+        it.state == "recording" && it.profile == currentProfile && it.hasReliableFix &&
+            it.lastLat != null && it.lastLon != null && (it.lastAccuracyM ?: 999.0) <= 25.0 &&
+            it.lastFixMs > 0 && SystemClock.elapsedRealtime() - it.lastFixMs in 0L..12000L
+    }
+
+    private fun chooseRoadPoint(lat: Double, lon: Double) {
+        if (VeloNative.nativeDisplayOnly(lat, lon)) {
+            toast("Quần đảo chỉ có bản đồ tổng quan. Chưa hỗ trợ chỉ đường đi bộ hoặc xe đạp.")
+            return
+        }
+        val choices = mutableListOf("Đặt làm điểm đi", "Chọn làm đích")
+        if (selectedOrigin != null) choices.add("Xóa điểm đi đã chọn")
+        AlertDialog.Builder(this).setTitle("Điểm trên bản đồ")
+            .setItems(choices.toTypedArray()) { _, index ->
+                when (index) {
+                    0 -> {
+                        clearNavigationAndRoute()
+                        selectedOrigin = lat to lon
+                        refreshStatusPill()
+                        toast("Đã chọn điểm đi. Nhấn giữ một đường khác để chọn đích.")
+                    }
+                    1 -> computeAndPreviewRouteTo(lat,lon,"Điểm đã chọn")
+                    else -> { clearNavigationAndRoute(); selectedOrigin = null; refreshStatusPill(); toast("Đã xóa điểm đi.") }
+                }
+            }.show()
+    }
+
 
     private var currentProfile = "walk"
     private var panelCollapsed = false
@@ -257,9 +396,7 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
         isNightTheme = nightExtra == "night"
         val mode2DExtra = intent?.getBooleanExtra(EXTRA_MODE_2D, false) ?: false
         val forceFallback = intent?.getBooleanExtra(EXTRA_FORCE_FALLBACK, false) ?: false
-        if (intent?.getBooleanExtra(EXTRA_FORCE_OFFLINE, false) == true) {
-            tileInterceptor.forceOffline = true
-        }
+        tileInterceptor.forceOffline = true // Offline road preview: no background tile requests.
 
         val hasCamExtra = intent?.hasExtra(EXTRA_CAMERA_LAT) == true &&
             intent.hasExtra(EXTRA_CAMERA_LON) &&
@@ -274,6 +411,7 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
         mapController = MapController(this, mapContainer, tileInterceptor, VeloStyleBuilder(this), forceFallback)
         mapController.profile = currentProfile
         mapController.onMapReady = {
+            refreshRoads()
             if (intent?.getBooleanExtra(EXTRA_SHOW_DEMO_ROUTE, false) == true) {
                 loadDemoLoopOverlay()
             }
@@ -285,16 +423,18 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
             }
         }
         mapController.onLongPressDestination = { lat, lon ->
-            computeAndPreviewRouteTo(lat, lon, "Điểm đã chọn")
+            chooseRoadPoint(lat, lon)
         }
         mapController.onArchipelagoSelected = { _, name ->
-            Toast.makeText(this, "$name · Thuộc chủ quyền Việt Nam", Toast.LENGTH_SHORT).show()
+            toast("$name · Bản đồ tổng quan. Chưa hỗ trợ chỉ đường đi bộ hoặc xe đạp.")
             btnReturnPrevCam.visibility = if (mapController.hasSavedCamera()) View.VISIBLE else View.GONE
         }
         mapController.onCameraMoved = {
+            refreshRoads()
             btnReturnPrevCam.visibility = if (mapController.hasSavedCamera()) View.VISIBLE else View.GONE
         }
 
+        if (bundledRoads) startEmbeddedRoads()
         mapController.attach(initLat, initLon, initZoom, initPitch, initBearing, isNightTheme, mode2DExtra)
         applyChromeTheme(isNightTheme)
         updateProfileUi()
@@ -473,20 +613,18 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
 
     private fun switchProfile(profile: String) {
         if (currentProfile == profile) return
+        if (SessionStateBus.latestSnapshot?.state in setOf("recording","acquiring","paused","signal_lost")) {
+            toast("Hãy kết thúc hành trình trước khi đổi chế độ.")
+            return
+        }
+        val dest = routeDestination
+        val origin = routeOrigin
+        clearNavigationAndRoute()
         currentProfile = profile
         mapController.profile = profile
         updateProfileUi()
-        val snap = SessionStateBus.latestSnapshot
-        if (snap != null && (snap.state == "recording" || snap.state == "paused" || snap.state == "acquiring")) {
-            val intent = Intent(this, TrackingForegroundService::class.java).apply {
-                action = TrackingForegroundService.ACTION_SET_PROFILE
-                putExtra(TrackingForegroundService.EXTRA_PROFILE, profile)
-            }
-            startService(intent)
-        }
-        routeDestination?.let { dest ->
-            computeAndPreviewRouteTo(dest.first, dest.second, "Đích đến")
-        }
+        refreshRoads()
+        if (origin != null && dest != null) requestRoute(origin,dest,"Đích đến")
     }
 
     private fun updateProfileUi() {
@@ -625,6 +763,14 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
         activeActions.visibility = if (active) View.VISIBLE else View.GONE
         syncMiniControls(snapshot)
 
+        if (active && snapshot.profile != currentProfile) {
+            clearNavigationAndRoute()
+            currentProfile = snapshot.profile
+            mapController.profile = currentProfile
+            updateProfileUi()
+            refreshRoads()
+        }
+        if (isNavigating && !active) clearNavigationAndRoute()
         if (active) {
             txtPanelHeader.text = when (snapshot.state) {
                 "acquiring" -> "Đang tìm tín hiệu GPS…"
@@ -658,7 +804,11 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
                 snapshot.lastBearingDeg,
                 snapshot.lastSpeedMps
             )
-            if (isNavigating && matcherHandle != 0L) {
+            if (isNavigating && currentFix() == null) {
+                txtManeuverInstr.text = "Đang chờ GPS mới"
+                txtManeuverDist.text = "—"
+                tts?.stop()
+            } else if (isNavigating && matcherHandle != 0L) {
                 updateNavigationMatch(snapshot.lastLat, snapshot.lastLon, snapshot.lastAccuracyM ?: 10.0, snapshot.lastBearingDeg)
             }
         }
@@ -677,8 +827,12 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
 
     private fun refreshStatusPill() {
         val msg = when {
+            atlasProgress != null -> "Đang mở đường Việt Nam · $atlasProgress%"
+            atlasIssue != null -> atlasIssue
             demoRunning -> "Đi thử · Mô phỏng Hồ Gươm (không lưu lịch sử)"
             mapController.isUsingFallback -> "Chế độ bản đồ dự phòng 2D"
+            selectedOrigin != null && activeRoute == null -> "Đã chọn điểm đi · Nhấn giữ để chọn đích"
+            roadArchive.installed -> "Ngoại tuyến · Đường thử nghiệm"
             isOfflineBanner -> "Ngoại tuyến · Đang dùng dữ liệu trên máy"
             else -> null
         }
@@ -783,23 +937,48 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
     }
 
     private fun showOfflinePacksDialog() {
-        val checks = packManager.verifyBundledAssets()
         val freeMb = packManager.availableFreeBytes() / (1024L * 1024L)
-        val sb = StringBuilder("Dung lượng trống: ${freeMb} MB\n\nGói cài sẵn trên máy:\n")
-        for (c in checks) {
-            sb.append("• ${c.id} v${c.version} (${c.bytes / 1024} KB): ${c.detail}\n")
+        if (bundledRoads) {
+            val state = atlasProgress?.let { "Đang chuẩn bị: $it%" } ?: atlasIssue
+                ?: "Đã có sẵn: ${RoadArchive.vietnam.title}"
+            val dialog = AlertDialog.Builder(this).setTitle("Đường ngoại tuyến")
+                .setMessage("$state\n\nĐã tích hợp trong ứng dụng. Không cần nhập tệp. Trống $freeMb MB.\n\nPhóng to đến đường phố và nhấn giữ để chọn điểm đi và đích. Chỉ hỗ trợ chặng ngắn; có thể thiếu lối vào và lệnh cấm rẽ. Ưu tiên biển báo thực tế.\n\n© OpenStreetMap contributors · ODbL 1.0\nopenstreetmap.org/copyright")
+                .setNegativeButton("Đóng", null)
+            if (atlasIssue != null) dialog.setPositiveButton("Thử lại") { _, _ -> startEmbeddedRoads() }
+            dialog.show()
+            return
         }
-        sb.append("\nLưu ý: Gói khu vực bổ sung tải theo nhu cầu và được xác minh SHA-256 trước khi kích hoạt.")
-        AlertDialog.Builder(this)
-            .setTitle("Gói bản đồ & Định tuyến ngoại tuyến")
-            .setMessage(sb.toString())
-            .setPositiveButton("Đóng", null)
-            .show()
+        val status = if (!roadArchive.installed) "Chỉ có gói có sẵn ở trung tâm Hà Nội."
+                     else "Đang dùng: " + (roadArchive.title ?: "Tệp bị lỗi, cần nhập lại.")
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Đường ngoại tuyến")
+            .setMessage("$status\n\nTrống $freeMb MB. Chọn một tệp .velo đầy đủ hoặc nhấn giữ để chọn cùng lúc cả ba tệp .p01, .p02, .p03 đã tải về máy. Gói mới thay gói cũ sau khi xác thực.\n\nPhóng to tới đường phố rồi nhấn giữ để chọn điểm đi và đích. Chỉ hỗ trợ chặng ngắn trên đường đã có dữ liệu. Chưa có đủ lệnh cấm rẽ và lối vào. Ưu tiên biển báo thực tế.\n\n© OpenStreetMap contributors · ODbL 1.0\nopenstreetmap.org/copyright")
+            .setPositiveButton("Nhập tệp") { _, _ -> importRoads.launch(arrayOf("*/*")) }
+            .setNegativeButton("Đóng", null)
+        if (roadArchive.installed) {
+            builder.setNeutralButton("Gỡ gói") { _, _ ->
+                AlertDialog.Builder(this).setMessage("Gỡ gói đường đã nhập? Lịch sử vẫn được giữ.")
+                    .setPositiveButton("Gỡ") { _, _ ->
+                        bgPool.execute {
+                            val ok = roadArchive.remove()
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                if (ok) { clearNavigationAndRoute(); refreshRoads() }
+                                toast(if (ok) "Đã gỡ gói đường." else "Chưa thể gỡ gói.")
+                            }
+                        }
+                    }.setNegativeButton("Hủy", null).show()
+            }
+        }
+        builder.show()
     }
+
+
 
     private fun showCreditsDialog() {
         val msg = """
             • Dữ liệu bản đồ & định tuyến: © OpenStreetMap contributors (ODbL - openstreetmap.org/copyright)
+            • Gói đường: Geofabrik Việt Nam · 13/12/2026 · opendatacommons.org/licenses/odbl/1-0/
             • Vector Tiles & Font SDF: OpenFreeMap (snapshot 20261122_124456_pt), OpenMapTiles, Noto Sans (SIL OFL 1.1)
             • Tổng quan quốc gia: Natural Earth 1:10m (Public Domain / CC0)
             • Quần đảo Hoàng Sa (TP. Đà Nẵng) & Quần đảo Trường Sa (Tỉnh Khánh Hòa): Đối chiếu theo hệ tọa độ WGS84 và tài liệu địa lý Việt Nam.
@@ -875,7 +1054,7 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
             if (place.kind == "archipelago") {
                 mapController.zoomToArchipelago(place.id)
             } else {
-                mapController.flyTo(place.lat, place.lon, place.zoomTarget, if (place.kind == "city") 0.0 else 48.0, 0.0)
+                mapController.flyTo(place.lat, place.lon, if (roadArchive.installed && place.kind == "city") 15.0 else place.zoomTarget, if (place.kind == "city") 0.0 else 48.0, 0.0)
                 if (place.kind != "city") {
                     computeAndPreviewRouteTo(place.lat, place.lon, place.name)
                 }
@@ -939,36 +1118,98 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
     // Routing & Turn-by-turn Guidance
     // -------------------------------------------------------------------------
     private fun computeAndPreviewRouteTo(destLat: Double, destLon: Double, label: String) {
-        val snap = SessionStateBus.latestSnapshot
-        val origLat = snap?.lastLat ?: mapController.map?.cameraPosition?.target?.latitude ?: 21.03155
-        val origLon = snap?.lastLon ?: mapController.map?.cameraPosition?.target?.longitude ?: 105.8525
-        routeOrigin = origLat to origLon
-        routeDestination = destLat to destLon
-
-        val raw = VeloNative.nativeComputeRoute(currentProfile, origLat, origLon, destLat, destLon)
-        val res = VeloNative.parseRouteResult(raw)
-        if (!res.ok) {
-            Toast.makeText(this, res.messageVi ?: "Chưa có dữ liệu định tuyến tại đây", Toast.LENGTH_LONG).show()
+        val fix = currentFix()
+        val origin = selectedOrigin ?: fix?.let { it.lastLat!! to it.lastLon!! }
+        if (origin == null) {
+            toast("Chưa có vị trí GPS mới. Nhấn giữ một đường trên bản đồ để đặt điểm đi.")
             return
         }
-        activeRoute = res
-        val firstTurn = res.maneuvers.firstOrNull()?.let { it.lat to it.lon }
-        mapController.setPlannedRoute(res.coordinates, res.coordinates, firstTurn)
-
-        val distStr = if (res.distanceM >= 1000) String.format("%.2f km", res.distanceM / 1000.0) else "${res.distanceM.toInt()} m"
-        val minStr = "${((res.durationS / 60.0).toInt()).coerceAtLeast(1)} phút"
-        val modeVi = if (currentProfile == "bike") "Xe đạp" else "Đi bộ"
-        txtRouteSummary.text = "$label · $modeVi: $distStr · Khoảng $minStr"
-        routeCard.visibility = View.VISIBLE
+        requestRoute(origin, destLat to destLon, label)
     }
+
+    private fun requestRoute(origin: Pair<Double,Double>, dest: Pair<Double,Double>, label: String, retry: Boolean = false) {
+        if (atlasProgress != null) {
+            toast("Đang chuẩn bị đường Việt Nam, vui lòng đợi.")
+            return
+        }
+        if (!retry) clearNavigationAndRoute()
+        val request = ++routeGeneration
+        val mode = currentProfile
+        val regional = roadArchive.installed
+        routing = true
+        bgPool.execute {
+            val result = runCatching {
+                val json = if (regional) {
+                    roadArchive.route(mode, origin, dest)
+                } else VeloNative.nativeComputeRoute(mode,origin.first,origin.second,dest.first,dest.second)
+                val res = VeloNative.parseRouteResult(json)
+                require(res.ok && res.coordinates.size >= 2 && res.distanceM > 0.0 && res.profile == mode) {
+                    if (!regional) res.messageVi ?: "Chỉ có dữ liệu thử nghiệm tại Hà Nội."
+                    else when (JSONObject(json).optString("error")) {
+                        "overview_only" -> "Quần đảo chỉ có bản đồ tổng quan."
+                        "off_road" -> "Điểm cách đường quá xa. Hãy chọn điểm trên đường."
+                        "window_limit", "route_limit" -> "Hãy chọn chặng ngắn hơn."
+                        else -> "Chưa tìm được đường phù hợp trong vùng này. Hãy thử điểm khác hoặc chặng ngắn hơn."
+                    }
+                }
+                res
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || request != routeGeneration || currentProfile != mode) return@runOnUiThread
+                routing = false
+                result.onFailure { err ->
+                    if (retry) txtManeuverInstr.text = "Chưa tìm được đường mới"
+                    toast(if (err is IllegalArgumentException) err.message ?: "Chưa có dữ liệu." else "Không đọc được dữ liệu đường.")
+                }.onSuccess { res ->
+                    if (retry && res.previewOnly) clearNavigationAndRoute()
+                    routeOrigin = origin
+                    routeDestination = dest
+                    activeRoute = res
+                    mapController.setPlannedRoute(res.coordinates, res.coordinates, res.maneuvers.firstOrNull()?.let { it.lat to it.lon })
+                    val dist = if (res.distanceM >= 1000) String.format("%.2f km", res.distanceM / 1000.0) else res.distanceM.toInt().toString() + " m"
+                    val minutes = (res.durationS/60).toInt().coerceAtLeast(1)
+                    val modeVi = if (mode=="bike") "Xe đạp" else "Đi bộ"
+                    btnStartNav.isEnabled = !res.previewOnly
+                    txtRouteSummary.text = if (res.previewOnly) {
+                        toast("Đường vòng quá xa, có thể thiếu dữ liệu qua cầu hoặc lối vào. Chưa hỗ trợ dẫn đường.")
+                        "$modeVi · Vòng xa $dist · Chỉ xem trước"
+                    } else "$label · $modeVi: $dist · Khoảng $minutes phút"
+                    routeCard.visibility = View.VISIBLE
+                    refreshStatusPill()
+                    if (retry && !res.previewOnly) startNavigationGuidance()
+                }
+            }
+        }
+    }
+
 
     private fun startNavigationGuidance() {
         val route = activeRoute ?: return
+        if (route.previewOnly) return
+        val fix = currentFix()
+        if (fix == null) {
+            toast("Chỉ đang xem trước. Bật ghi GPS và đợi tín hiệu chính xác để dẫn đường.")
+            return
+        }
+        val live = fix.lastLat!! to fix.lastLon!!
+        val origin = route.coordinates.firstOrNull() ?: return
+        val gap = FloatArray(1)
+        android.location.Location.distanceBetween(live.first,live.second,origin.second,origin.first,gap)
+        if (gap[0] > 35f) {
+            val dest = routeDestination ?: return
+            selectedOrigin = null
+            toast("Điểm đi khác vị trí hiện tại. Đang tính lại từ GPS, hãy kiểm tra rồi bắt đầu.")
+            requestRoute(live,dest,"Từ vị trí của tôi")
+            return
+        }
         if (matcherHandle != 0L) {
             VeloNative.nativeMatcherDestroy(matcherHandle)
         }
         matcherHandle = VeloNative.nativeMatcherCreate(route.rawJson)
+        if (matcherHandle == 0L) { isNavigating = false; toast("Không thể bắt đầu dẫn đường."); return }
+        selectedOrigin = null
         isNavigating = true
+        lastMatched = -1L
         maneuverBanner.visibility = View.VISIBLE
         val first = route.maneuvers.firstOrNull()
         txtManeuverDist.text = VeloFormatters.formatManeuverDistance(first?.distanceM ?: route.distanceM)
@@ -980,10 +1221,13 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
 
     private fun updateNavigationMatch(lat: Double, lon: Double, acc: Double, bearing: Double?) {
         if (matcherHandle == 0L) return
+        val now = currentFix()?.lastFixMs ?: return
+        if (now <= lastMatched) return
+        lastMatched = now
         val m = VeloNative.parseMatchState(
             VeloNative.nativeMatcherUpdate(
                 matcherHandle,
-                SystemClock.elapsedRealtime(),
+                now,
                 lat,
                 lon,
                 acc,
@@ -996,31 +1240,27 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
         if (ttsEnabled && ttsReady && m.voicePromptVi != null) {
             tts?.speak(m.voicePromptVi, TextToSpeech.QUEUE_FLUSH, null, "velo_cue_${m.activeManeuverIdx}")
         }
-        if (m.rerouteNeeded && routeDestination != null) {
-            computeAndPreviewRouteTo(routeDestination!!.first, routeDestination!!.second, "Định tuyến lại")
-            startNavigationGuidance()
+        if (m.arrived) {
+            clearNavigationAndRoute()
+            toast("Bạn đã đến đích.")
+        } else if (m.rerouteNeeded && !routing && now - lastRetry > 12000) {
+            lastRetry = now
+            requestRoute(lat to lon, routeDestination ?: return, "Định tuyến lại", retry = true)
         }
     }
 
     private fun computeReturnToStart() {
-        val route = activeRoute ?: return
-        val pts = route.coordinates
-        if (pts.size < 2) return
-        val curEnd = pts.last()
-        val curStart = pts.first()
-        val raw = VeloNative.nativeComputeRoute(currentProfile, curEnd.second, curEnd.first, curStart.second, curStart.first)
-        val res = VeloNative.parseRouteResult(raw)
-        if (!res.ok) {
-            Toast.makeText(this, res.messageVi ?: "Không thể tính đường quay về", Toast.LENGTH_SHORT).show()
-            return
-        }
-        activeRoute = res
-        mapController.setPlannedRoute(res.coordinates, res.coordinates, res.maneuvers.firstOrNull()?.let { it.lat to it.lon })
-        val distStr = "${res.distanceM.toInt()} m"
-        txtRouteSummary.text = "Quay về xuất phát · $distStr"
+        val from = routeDestination ?: return
+        val to = routeOrigin ?: return
+        selectedOrigin = from
+        requestRoute(from, to, "Quay về xuất phát")
     }
 
     private fun clearNavigationAndRoute() {
+        ++routeGeneration
+        routing = false
+        routeOrigin = null
+        tts?.stop()
         isNavigating = false
         if (matcherHandle != 0L) {
             VeloNative.nativeMatcherDestroy(matcherHandle)
@@ -1240,8 +1480,9 @@ class MainActivity : AppCompatActivity(), SessionStateBus.Listener {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(demoRunnable)
-        mainHandler.removeCallbacks(replayRunnable)
+        ++routeGeneration
+        ++viewGeneration
+        mainHandler.removeCallbacksAndMessages(null)
         if (matcherHandle != 0L) VeloNative.nativeMatcherDestroy(matcherHandle)
         if (replayHandle != 0L) VeloNative.nativeReplayDestroy(replayHandle)
         tts?.shutdown()
