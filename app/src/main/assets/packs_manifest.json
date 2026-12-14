@@ -1,0 +1,46 @@
+{
+  "packs": [
+    {
+      "id": "vn_overview_land",
+      "asset_path": "data/vn_overview_land.geojson",
+      "version": "1.0.0",
+      "bytes": 114344,
+      "sha256": "65f1965256b3ba6c23e06d159223cd0fb5f7bc96b7a46b8cdc6240b4d98d3a68"
+    },
+    {
+      "id": "vn_islands",
+      "asset_path": "data/vn_islands.geojson",
+      "version": "1.0.0",
+      "bytes": 3473,
+      "sha256": "614960b02374d2b2aeb602a2b561aae760f1de8d43973e60800efa42d527c35c"
+    },
+    {
+      "id": "vn_cities",
+      "asset_path": "data/vn_cities.geojson",
+      "version": "1.0.0",
+      "bytes": 1152,
+      "sha256": "318a77508815883ac48f631d7e3286f2238489c1c74a48b8f3b0afd968be97cd"
+    },
+    {
+      "id": "hanoi_search",
+      "asset_path": "data/hanoi_search.json",
+      "version": "1.0.0",
+      "bytes": 97643,
+      "sha256": "77a50d8aca7cfd33125d872bff9ced690a3c5f9787f0ac077afc81a4c7d536f7"
+    },
+    {
+      "id": "hanoi_pilot_graph",
+      "asset_path": "routing/hanoi_pilot.velograph",
+      "version": "1.0.0",
+      "bytes": 732543,
+      "sha256": "647a68fc4f641ce7a26ca2f93778b8508274a8b9e002a7b669b20c7fbc7c8581"
+    },
+    {
+      "id": "demo_hoan_kiem",
+      "asset_path": "data/demo_hoan_kiem.geojson",
+      "version": "1.0.0",
+      "bytes": 553,
+      "sha256": "52e6ffbc2bd2a235a94ad654c469194086fb266dc7c1b51410ca5c1e44be8df9"
+    }
+  ]
+}

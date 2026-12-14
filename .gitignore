@@ -1,0 +1,14 @@
+build/
+app/build/
+target/
+build-cache/
+build-symbols/
+qa-captures/
+keystore/signing.properties
+keystore/*.jks
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.iml
+Velo.apk

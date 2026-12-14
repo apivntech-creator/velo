@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Velo</string>
+    <string name="search_hint">Tìm địa điểm, đảo, phố…</string>
+    <string name="mode_walk">Đi bộ</string>
+    <string name="mode_bike">Xe đạp</string>
+    <string name="start_gps">Bắt đầu GPS</string>
+    <string name="demo_walk">Đi thử</string>
+    <string name="pause">Tạm dừng</string>
+    <string name="resume">Tiếp tục</string>
+    <string name="finish">Kết thúc</string>
+    <string name="all_vietnam">Toàn Việt Nam</string>
+    <string name="return_prev_cam">Quay lại góc nhìn trước</string>
+    <string name="my_location">Về vị trí của tôi</string>
+    <string name="cd_history">Lịch sử hành trình</string>
+    <string name="cd_layers">Lớp bản đồ và Toàn Việt Nam</string>
+    <string name="cd_toggle_2d">Chuyển đổi 2D hoặc 3D</string>
+    <string name="cd_locate">Về vị trí hiện tại</string>
+    <string name="cd_collapse">Thu gọn hoặc mở rộng bảng thông số</string>
+    <string name="attribution_footer">© OpenStreetMap · ODbL · OpenFreeMap · OpenMapTiles</string>
+</resources>

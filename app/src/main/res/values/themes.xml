@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Velo" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#008864</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">#F7FAF9</item>
+        <item name="colorOnSurface">#103B3E</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
